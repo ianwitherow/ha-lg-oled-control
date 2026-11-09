@@ -13,7 +13,7 @@ from bscpylgtv import PyLGTVPairException
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .client import LGTVWebOsClient
@@ -71,7 +71,6 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "contrast": DEFAULT_CONTRAST,
         }
         self._closed = False
-        self._pair_warned = False
 
     @property
     def host(self) -> str:
@@ -166,8 +165,10 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         client.connect_task.add_done_callback(
             partial(self._handle_connect_task_done, client)
         )
-        self._pair_warned = False
-        self._push_data()
+        # The client drops state pushes until connect() finishes, including
+        # the initial picture settings, so pull them in now rather than
+        # showing defaults until the TV next pushes a change.
+        self._handle_client_state_change()
         _LOGGER.debug("Connected to TV at %s", self._host)
 
     async def _async_ensure_connected(self) -> None:
@@ -201,19 +202,18 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         """Reconnect if needed and return current state.
 
-        Never raises: an unreachable TV is a normal state (off), not an
-        update failure — entities must not become unavailable.
+        An unreachable TV is a normal state (off), not an update failure -
+        entities must not become unavailable. The one exception is the TV
+        refusing the pairing key: ConfigEntryAuthFailed starts Home
+        Assistant's re-pair (reauth) flow and stops polling until it
+        completes, so the TV isn't asked to pair on every retry.
         """
         try:
             await self._async_ensure_connected()
-        except PyLGTVPairException:
-            if not self._pair_warned:
-                self._pair_warned = True
-                _LOGGER.warning(
-                    "TV at %s rejected the pairing key; remove and re-add "
-                    "the integration to pair again",
-                    self._host,
-                )
+        except PyLGTVPairException as err:
+            raise ConfigEntryAuthFailed(
+                f"TV at {self._host} refused the pairing key: {err}"
+            ) from err
         except Exception as err:
             _LOGGER.debug(
                 "TV at %s unreachable: %s", self._host, type(err).__name__
@@ -236,9 +236,10 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             except HomeAssistantError:
                 raise
             except PyLGTVPairException as err:
+                self.config_entry.async_start_reauth(self.hass)
                 raise HomeAssistantError(
-                    f"TV at {self._host} rejected the pairing key; remove and "
-                    "re-add the integration to pair again"
+                    f"TV at {self._host} refused the pairing key; pair it "
+                    "again from Settings > Devices & services"
                 ) from err
             except Exception as err:
                 raise HomeAssistantError(

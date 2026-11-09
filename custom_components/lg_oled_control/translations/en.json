@@ -12,15 +12,21 @@
       "pairing": {
         "title": "Pair with TV",
         "description": "A pairing request will appear on your TV at {host}. Please accept it using your remote.\n\nClick Submit when you're ready."
+      },
+      "reauth_confirm": {
+        "title": "Pair with TV again",
+        "description": "The TV at {host} no longer accepts Home Assistant's pairing key. Turn the TV on, click Submit, then accept the pairing request on the TV with your remote."
       }
     },
     "error": {
       "cannot_connect": "Failed to connect to TV. Make sure it's turned on and the IP is correct.",
+      "pairing_rejected": "The TV rejected the pairing request. Accept the prompt on the TV, then try again.",
       "timeout": "Pairing timed out. Make sure you accepted the pairing request on the TV.",
       "unknown": "An unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This TV is already configured."
+      "already_configured": "This TV is already configured.",
+      "reauth_successful": "Paired with the TV again."
     }
   }
 }

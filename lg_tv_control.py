@@ -3,8 +3,19 @@
 
 import argparse
 import asyncio
-from bscpylgtv import WebOsClient
+import importlib.util
+from pathlib import Path
+
 from websockets.exceptions import ConnectionClosed, WebSocketException
+
+# Use the integration's client (unsigned manifest, strict registration) so the
+# CLI pairs the same way Home Assistant does. Load client.py by path: importing
+# the package would pull in Home Assistant.
+_CLIENT_PATH = Path(__file__).resolve().parent / "custom_components" / "lg_oled_control" / "client.py"
+_spec = importlib.util.spec_from_file_location("lg_oled_control_client", _CLIENT_PATH)
+_client_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_client_module)
+LGTVWebOsClient = _client_module.LGTVWebOsClient
 
 
 DEFAULT_IP = ""  # Set your TV's IP here, or use --ip argument
@@ -18,7 +29,8 @@ async def connect_with_retry(ip, max_retries=MAX_RETRIES):
     for attempt in range(1, max_retries + 1):
         try:
             print(f"Connecting to TV at {ip}..." + (f" (attempt {attempt}/{max_retries})" if attempt > 1 else ""))
-            client = await WebOsClient.create(ip, ping_interval=None, states=[])
+            # create() reuses the key saved in .aiopylgtv.sqlite by an earlier run.
+            client = await LGTVWebOsClient.create(ip, ping_interval=None, states=[], allow_pairing_prompt=True)
             await client.connect()
             print("Connected!")
             return client

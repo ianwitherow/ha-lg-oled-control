@@ -12,6 +12,7 @@ CONNECT_TIMEOUT = 8  # total bound on connect(); must fit inside UPDATE_INTERVAL
 COMMAND_TIMEOUT = 10
 PING_INTERVAL = 10  # keep-alive; library default of 1s is needlessly chatty
 DISCONNECT_TIMEOUT = 5  # bound on disposing a client; a wedged one is abandoned
+PAIRING_TIMEOUT = 60  # time the user has to accept the pairing prompt on the TV
 
 # Library-internal websocket connect retries (added in bscpylgtv 0.5.1 for
 # webOS 25 TVs that intermittently drop the first connect). 3 attempts at
