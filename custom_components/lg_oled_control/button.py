@@ -20,9 +20,17 @@ class LGTVButtonEntityDescription(ButtonEntityDescription):
     """Describes LG TV button entity."""
 
     press_fn: Callable[[LGTVCoordinator], Awaitable[None]] | None = None
+    available_when_off: bool = False
 
 
 BUTTON_DESCRIPTIONS: tuple[LGTVButtonEntityDescription, ...] = (
+    LGTVButtonEntityDescription(
+        key="power_on",
+        name="Power On",
+        icon="mdi:power-on",
+        press_fn=lambda coord: coord.async_power_on(),
+        available_when_off=True,
+    ),
     LGTVButtonEntityDescription(
         key="volume_up",
         name="Volume Up",
@@ -86,6 +94,13 @@ class LGTVButtonEntity(LGTVEntity, ButtonEntity):
         """Initialize the button entity."""
         super().__init__(coordinator, entry, description.key)
         self.entity_description = description
+
+    @property
+    def available(self) -> bool:
+        """Power On must work while the TV is off; the rest need it on."""
+        if self.entity_description.available_when_off:
+            return True
+        return super().available
 
     async def async_press(self) -> None:
         """Handle button press."""

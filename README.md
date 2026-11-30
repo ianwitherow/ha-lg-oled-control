@@ -7,8 +7,9 @@ A Home Assistant custom integration for controlling LG OLED TV picture settings.
 - **Brightness & Contrast** - Exposed as dimmable lights (works great with HomeKit)
 - **Volume Up/Down** - Button entities
 - **Channel Up/Down** - Button entities
-- **Power Off** - Button entity
+- **Power On / Off** - Button entities (Power On uses Wake-on-LAN)
 - **Power State** - Binary sensor (polls every 3 seconds)
+- **Digital Sound Output** - Select entity for Sound > Advanced > Digital Sound Output (Auto / PCM / Pass Through)
 
 ## Installation
 
@@ -37,8 +38,40 @@ A Home Assistant custom integration for controlling LG OLED TV picture settings.
 | `button.<name>_volume_down` | Button | Volume down |
 | `button.<name>_channel_up` | Button | Channel up |
 | `button.<name>_channel_down` | Button | Channel down |
+| `button.<name>_power_on` | Button | Turn on TV (Wake-on-LAN, see below) |
 | `button.<name>_power_off` | Button | Turn off TV |
 | `binary_sensor.<name>_power` | Binary Sensor | TV on/off state |
+| `select.<name>_digital_sound_output` | Select | Digital Sound Output: Auto / PCM / Pass Through |
+
+### Power On
+
+A TV that's off doesn't accept connections, so Power On wakes it with Wake-on-LAN instead of a command. For it to work:
+
+- Enable **Turn on via Wi-Fi** (called **Mobile TV On** on some models) in the TV's settings, under **General → Devices** or **Connection**.
+- Turn the TV on with the remote once after installing or updating. The integration reads the TV's MAC address while it's on and needs it to send the wake packet.
+
+The packet is sent straight to the TV's IP address as well as broadcast, so it works when the TV is on a different subnet or VLAN from Home Assistant, as long as routing between them allows UDP port 9.
+
+### Keeping Digital Sound Output on Auto
+
+Some TVs switch Digital Sound Output to PCM on their own, which turns 5.1 into stereo on a receiver or soundbar. This automation switches it back. The select is unavailable while the TV is off, so it also fires when the TV turns on already set to PCM:
+
+```yaml
+alias: Keep TV digital sound output on Auto
+triggers:
+  - trigger: state
+    entity_id: select.<name>_digital_sound_output
+    to: pcm
+    for:
+      seconds: 3
+actions:
+  - action: select.select_option
+    target:
+      entity_id: select.<name>_digital_sound_output
+    data:
+      option: auto
+mode: single
+```
 
 ## Adding Custom Controls
 

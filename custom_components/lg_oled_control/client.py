@@ -48,10 +48,12 @@ import copy
 from collections.abc import Callable
 import json
 import logging
+import re
 from typing import Any
 
 import websockets
 from bscpylgtv import WebOsClient
+from bscpylgtv import endpoints as ep
 from bscpylgtv.exceptions import (
     PyLGTVCmdError,
     PyLGTVCmdException,
@@ -81,6 +83,12 @@ def _build_unsigned_manifest() -> dict[str, Any]:
 # Built once and shared by every client; nothing mutates it.
 UNSIGNED_MANIFEST = _build_unsigned_manifest()
 
+# Sound settings tracked through the sound_settings state. soundOutputDigital
+# is Sound > Advanced > Digital Sound Output: "auto", "pcm" or "passThrough".
+SOUND_SETTING_KEYS = ["soundOutputDigital"]
+
+_MAC_RE = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
+
 
 class LGTVWebOsClient(WebOsClient):
     """WebOsClient with safe teardown, strict registration, always-on pings."""
@@ -105,6 +113,12 @@ class LGTVWebOsClient(WebOsClient):
             self.manifest = UNSIGNED_MANIFEST
         self._on_state_change = on_state_change
         self._allow_pairing_prompt = allow_pairing_prompt
+        self._sound_settings: dict[str, Any] = {}
+
+    @property
+    def sound_settings(self) -> dict[str, Any]:
+        """Return the sound settings pushed by the TV (SOUND_SETTING_KEYS)."""
+        return self._sound_settings
 
     def _notify(self) -> None:
         """Notify the owner of a state change (sync, event-loop safe)."""
@@ -130,6 +144,46 @@ class LGTVWebOsClient(WebOsClient):
         else:
             self._picture_settings = picture_settings
         self._notify()
+
+    async def subscribe_sound_settings(
+        self, callback: Callable[[Any], Any]
+    ) -> dict[str, Any] | None:
+        """Subscribe to sound settings, tolerating a TV that refuses.
+
+        connect_handler only tolerates PyLGTVCmdError from a subscription.
+        A plain PyLGTVCmdException (e.g. returnValue false from a model
+        without these keys) would fail the whole connection, so the TV is
+        just left without sound settings instead.
+        """
+
+        async def settings(payload: dict[str, Any]) -> None:
+            await callback(payload.get("settings"))
+
+        try:
+            return await self.subscribe(
+                settings,
+                ep.GET_SYSTEM_SETTINGS,
+                payload={"category": "sound", "keys": SOUND_SETTING_KEYS},
+            )
+        except PyLGTVCmdException as err:
+            _LOGGER.debug("TV at %s refused sound settings: %s", self.ip, err)
+            return None
+
+    async def set_sound_settings_state(self, sound_settings: Any) -> None:
+        """Record sound settings pushed by the TV."""
+        if isinstance(sound_settings, dict):
+            self._sound_settings.update(sound_settings)
+        self._notify()
+
+    async def get_mac_addresses(self) -> list[str]:
+        """Return the TV's wired and Wi-Fi MAC addresses (for Wake-on-LAN)."""
+        res = await self.request("com.webos.service.connectionmanager/getinfo")
+        macs = []
+        for info in ("wiredInfo", "wifiInfo"):
+            mac = str((res.get(info) or {}).get("macAddress", "")).lower()
+            if _MAC_RE.fullmatch(mac) and mac not in macs:
+                macs.append(mac)
+        return macs
 
     async def ping_handler(self, ws: Any) -> None:
         """Keep-alive that pings regardless of reported power state."""

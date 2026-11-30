@@ -6,6 +6,7 @@ import asyncio
 from datetime import timedelta
 from functools import partial
 import logging
+import socket
 from typing import Any
 
 import websockets
@@ -20,6 +21,7 @@ from .client import LGTVWebOsClient
 from .const import (
     CLIENT_STATES,
     COMMAND_TIMEOUT,
+    CONF_MAC_ADDRESSES,
     CONNECT_RETRY_ATTEMPTS,
     CONNECT_TIMEOUT,
     DEFAULT_BACKLIGHT,
@@ -28,9 +30,32 @@ from .const import (
     DOMAIN,
     PING_INTERVAL,
     UPDATE_INTERVAL,
+    WOL_PORT,
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _send_magic_packets(macs: list[str], host: str) -> None:
+    """Send Wake-on-LAN packets to the TV's address and the local broadcast.
+
+    Unicast to the TV reaches it across subnets/VLANs; the broadcast covers
+    a TV on the same subnet whose ARP entry has expired.
+    """
+    error: OSError | None = None
+    sent = False
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for mac in macs:
+            packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+            for target in (host, "255.255.255.255"):
+                try:
+                    sock.sendto(packet, (target, WOL_PORT))
+                    sent = True
+                except OSError as err:
+                    error = err
+    if not sent and error is not None:
+        raise error
 
 
 class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -40,8 +65,10 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     state callback; the periodic update acts as the reconnect loop and a
     fallback poll. Every connection gets a fresh client object so no state
     (tasks, futures, sockets) can leak from a bad connection into the next
-    one. Data shape: {"is_on": bool, "backlight": int, "contrast": int} —
-    picture values are last-known and survive the TV being off.
+    one. Data shape: {"is_on": bool, "backlight": int, "contrast": int,
+    "digital_sound_output": str | None}. Picture and sound values are
+    last-known and survive the TV being off; digital_sound_output is None
+    until the TV reports it (or if it never does).
     """
 
     def __init__(
@@ -70,6 +97,8 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "backlight": DEFAULT_BACKLIGHT,
             "contrast": DEFAULT_CONTRAST,
         }
+        self._digital_sound_output: str | None = None
+        self._macs_checked = False
         self._closed = False
 
     @property
@@ -103,7 +132,11 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Build the coordinator data dict (single source of truth)."""
         client = self._client
         is_on = bool(self._client_connected() and client.is_on)
-        return {"is_on": is_on, **self._last_picture}
+        return {
+            "is_on": is_on,
+            **self._last_picture,
+            "digital_sound_output": self._digital_sound_output,
+        }
 
     @callback
     def _push_data(self) -> None:
@@ -122,6 +155,9 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             value = picture.get(key)
             if isinstance(value, int):
                 self._last_picture[key] = value
+        digital_output = client.sound_settings.get("soundOutputDigital")
+        if isinstance(digital_output, str):
+            self._digital_sound_output = digital_output
         self._push_data()
 
     async def _async_dispose_client(self) -> None:
@@ -169,7 +205,29 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # the initial picture settings, so pull them in now rather than
         # showing defaults until the TV next pushes a change.
         self._handle_client_state_change()
+        if not self._macs_checked:
+            self.config_entry.async_create_background_task(
+                self.hass,
+                self._async_learn_mac_addresses(client),
+                f"{DOMAIN}_{self._name}_mac",
+            )
         _LOGGER.debug("Connected to TV at %s", self._host)
+
+    async def _async_learn_mac_addresses(self, client: LGTVWebOsClient) -> None:
+        """Save the TV's MAC addresses for Wake-on-LAN (once per HA run)."""
+        try:
+            macs = await asyncio.wait_for(client.get_mac_addresses(), COMMAND_TIMEOUT)
+        except Exception as err:
+            _LOGGER.debug(
+                "Couldn't read MAC addresses from %s: %s", self._host, type(err).__name__
+            )
+            return
+        self._macs_checked = True
+        entry = self.config_entry
+        if macs and macs != entry.data.get(CONF_MAC_ADDRESSES):
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_MAC_ADDRESSES: macs}
+            )
 
     async def _async_ensure_connected(self) -> None:
         """Connect to the TV if not already connected.
@@ -289,6 +347,15 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._last_picture[key] = value
         self._push_data()
 
+    async def async_set_digital_sound_output(self, value: str) -> None:
+        """Set Digital Sound Output ("auto", "pcm" or "passThrough").
+
+        Updated optimistically; the sound_settings subscription confirms.
+        """
+        await self.async_execute("set_settings", "sound", {"soundOutputDigital": value})
+        self._digital_sound_output = value
+        self._push_data()
+
     async def async_volume_up(self) -> None:
         """Increase volume."""
         await self.async_execute("volume_up")
@@ -304,6 +371,29 @@ class LGTVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_channel_down(self) -> None:
         """Previous channel."""
         await self.async_execute("channel_down")
+
+    async def async_power_on(self) -> None:
+        """Turn on the TV with Wake-on-LAN.
+
+        A TV that's off refuses connections, so it can't be sent a command;
+        only a magic packet reaches it. The TV's "Turn on via Wi-Fi" (or
+        "Mobile TV On") setting must be enabled. The reconnect loop picks
+        the TV up once it has booted.
+        """
+        macs = self.config_entry.data.get(CONF_MAC_ADDRESSES)
+        if not macs:
+            raise HomeAssistantError(
+                f"The MAC address of the TV at {self._host} isn't known yet. "
+                "Turn the TV on with the remote once so it can be read."
+            )
+        try:
+            await self.hass.async_add_executor_job(
+                _send_magic_packets, macs, self._host
+            )
+        except OSError as err:
+            raise HomeAssistantError(
+                f"Couldn't send Wake-on-LAN to {self._host}: {err}"
+            ) from err
 
     async def async_power_off(self) -> None:
         """Turn off the TV.

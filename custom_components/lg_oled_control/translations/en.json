@@ -28,5 +28,17 @@
       "already_configured": "This TV is already configured.",
       "reauth_successful": "Paired with the TV again."
     }
+  },
+  "entity": {
+    "select": {
+      "digital_sound_output": {
+        "name": "Digital Sound Output",
+        "state": {
+          "auto": "Auto",
+          "pcm": "PCM",
+          "pass_through": "Pass Through"
+        }
+      }
+    }
   }
 }
